@@ -10,6 +10,13 @@
  *   pm2 start ecosystem.config.js
  *   pm2 save
  *
+ * Before any `pm2 restart komondor-api`, check nobody is mid-upload:
+ *
+ *   node scripts/uploads-in-progress.js && pm2 restart komondor-api
+ *
+ * The web app resumes uploads a restart interrupts if the API is back within
+ * about 8 minutes, so a quick restart is safe; this is for the slow ones.
+ *
  * `pm2 save` matters: without it PM2 keeps the old saved process list and
  * would resurrect the previous definition on a server reboot.
  *

@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased — Upload quota after restarts
+
+- A restart no longer counts finished uploads as in progress. Recovery
+  re-registered every claimed upload's leftover `<id>.json` (blob already
+  moved into a project) against its owner's 10-upload limit, for an hour after
+  each restart. A user who had just submitted eight samples was refused with
+  "42 uploads in progress (limit 10)" while running none.
+- A genuinely unfinished upload recovered at startup is dated by its last
+  write, so one the browser has abandoned no longer holds a slot.
+- New `node scripts/uploads-in-progress.js`: lists unfinished uploads written
+  to in the last 10 minutes (`--minutes N`), exit 1 if any. Run it before
+  `pm2 restart komondor-api`. Read-only, from disk.
+
 ## Unreleased — News date labels
 
 - `/news` `dateHuman` now counts calendar days in Europe/London instead of
