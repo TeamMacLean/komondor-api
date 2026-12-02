@@ -29,7 +29,7 @@ jest.mock("../../routes/middleware", () => ({
 
 const NewsItem = require("../../models/NewsItem");
 const newsRouter = require("../../routes/news");
-const { formatDateCalendar } = require("../../routes/news");
+const { formatDateCalendar, NEWS_TIME_ZONE } = require("../../routes/news");
 
 const app = express();
 app.use(express.json());
@@ -142,49 +142,187 @@ describe("GET /news", () => {
 });
 
 describe("formatDateCalendar", () => {
-  // These compare "now" against a date derived from Date.now(), and the
-  // function captures its own `new Date()` a moment later. Freezing the clock
-  // removes that gap, so a slow run or an NTP step cannot change the label.
-  // Wednesday midday, so "three days ago" still lands inside the week.
-  beforeEach(() => {
-    jest.useFakeTimers().setSystemTime(new Date("2026-06-17T12:00:00Z"));
+  // Every case pins `now`, so none depends on the clock or the host timezone.
+  const label = (date, now) => formatDateCalendar(date, new Date(now));
+
+  test("shows dates in Europe/London", () => {
+    expect(NEWS_TIME_ZONE).toBe("Europe/London");
   });
 
-  afterEach(() => {
-    jest.useRealTimers();
+  describe("the 1–2 December 2026 regression", () => {
+    // Run AcPd_A_L24_1_r1: news item created 2026-12-01T18:29:50.927Z, homepage
+    // viewed at about 2026-12-02T09:49:04Z. Only 15 hours apart, so the old
+    // rolling-24-hour check called it "Today".
+    test("labels the previous evening Yesterday", () => {
+      expect(label("2026-12-01T18:29:50.927Z", "2026-12-02T09:49:04Z")).toBe(
+        "Yesterday at 6:29 PM",
+      );
+    });
+
+    test("defaults now to the system clock", () => {
+      jest.useFakeTimers().setSystemTime(new Date("2026-12-02T09:49:04Z"));
+      try {
+        expect(formatDateCalendar("2026-12-01T18:29:50.927Z")).toBe(
+          "Yesterday at 6:29 PM",
+        );
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
+    test("the route sends the calendar-day label", async () => {
+      jest.useFakeTimers({ doNotFake: ["nextTick", "setImmediate"] });
+      jest.setSystemTime(new Date("2026-12-02T09:49:04Z"));
+      try {
+        NewsItem.iCanSee.mockReturnValue(
+          makeChain([
+            {
+              type: "run",
+              owner: "testuser",
+              name: "AcPd_A_L24_1_r1",
+              body: "",
+              createdAt: new Date("2026-12-01T18:29:50.927Z"),
+              typeId: "6b0f121edd8a2d1f24736526",
+            },
+          ]),
+        );
+        const response = await request(app).get("/news");
+        expect(response.status).toBe(200);
+        expect(response.body.news[0].dateHuman).toBe("Yesterday at 6:29 PM");
+      } finally {
+        jest.useRealTimers();
+      }
+    });
   });
 
-  test("labels today", () => {
-    expect(formatDateCalendar(new Date())).toMatch(/^Today at /);
+  describe("same and previous calendar day", () => {
+    test.each([
+      ["2026-12-02T00:00:00.000Z", "Today at 12:00 AM"],
+      ["2026-12-02T09:49:03.000Z", "Today at 9:49 AM"],
+    ])("%s is Today", (date, expected) => {
+      expect(label(date, "2026-12-02T09:49:04Z")).toBe(expected);
+    });
+
+    test("is still Today almost 24 hours later", () => {
+      expect(label("2026-12-02T00:00:01Z", "2026-12-02T23:59:59Z")).toBe(
+        "Today at 12:00 AM",
+      );
+    });
+
+    test("is Yesterday when less than 24 hours old", () => {
+      expect(label("2026-12-01T23:30:00Z", "2026-12-02T00:30:00Z")).toBe(
+        "Yesterday at 11:30 PM",
+      );
+    });
+
+    test("is Yesterday when more than 24 hours old", () => {
+      expect(label("2026-12-01T08:00:00Z", "2026-12-02T22:00:00Z")).toBe(
+        "Yesterday at 8:00 AM",
+      );
+    });
   });
 
-  test("labels a date in the future as today", () => {
-    // Clock skew between hosts previously floored to -1 and rendered these as
-    // "Last <weekday>".
-    const skewed = new Date(Date.now() + 30 * 1000);
-    expect(formatDateCalendar(skewed)).toMatch(/^Today at /);
+  describe("midnight and timezone boundaries", () => {
+    test("a millisecond before midnight is Yesterday", () => {
+      expect(
+        label("2026-12-01T23:59:59.999Z", "2026-12-02T00:00:00.000Z"),
+      ).toBe("Yesterday at 11:59 PM");
+    });
+
+    test("two calendar days back is not Yesterday, even under 48 hours", () => {
+      expect(label("2026-12-01T23:30:00Z", "2026-12-03T00:30:00Z")).toBe(
+        "Last Tuesday at 11:30 PM",
+      );
+    });
+
+    test("uses the London date, not the UTC date, in BST", () => {
+      expect(label("2026-07-01T23:30:00Z", "2026-07-02T08:00:00Z")).toBe(
+        "Today at 12:30 AM",
+      );
+      expect(label("2026-07-01T22:59:00Z", "2026-07-02T08:00:00Z")).toBe(
+        "Yesterday at 11:59 PM",
+      );
+    });
+
+    describe.each(["UTC", "America/Los_Angeles", "Asia/Tokyo"])(
+      "on a host set to %s",
+      (zone) => {
+        const original = process.env.TZ;
+        afterEach(() => {
+          process.env.TZ = original;
+        });
+
+        test("gives the same London label and time", () => {
+          process.env.TZ = zone;
+          expect(
+            label("2026-12-01T18:29:50.927Z", "2026-12-02T09:49:04Z"),
+          ).toBe("Yesterday at 6:29 PM");
+          expect(label("2026-07-01T23:30:00Z", "2026-07-02T08:00:00Z")).toBe(
+            "Today at 12:30 AM",
+          );
+        });
+      },
+    );
   });
 
-  test("labels yesterday", () => {
-    const yesterday = new Date(Date.now() - 24 * 60 * 60 * 1000);
-    expect(formatDateCalendar(yesterday)).toMatch(/^Yesterday at /);
+  describe("DST transitions", () => {
+    // Clocks went forward at 01:00 UTC on 29 March 2026: a 23-hour day.
+    test("spring forward: Yesterday at the next London midnight, 22.5 hours on", () => {
+      expect(label("2026-03-29T00:30:00Z", "2026-03-29T22:45:00Z")).toBe(
+        "Today at 12:30 AM",
+      );
+      expect(label("2026-03-29T00:30:00Z", "2026-03-29T23:00:00Z")).toBe(
+        "Yesterday at 12:30 AM",
+      );
+      expect(label("2026-03-29T01:00:00Z", "2026-03-29T12:00:00Z")).toBe(
+        "Today at 2:00 AM",
+      );
+    });
+
+    // Clocks went back at 01:00 UTC on 25 October 2026: a 25-hour day.
+    test("fall back: still Today over 24 hours later on the long day", () => {
+      expect(label("2026-10-24T23:30:00Z", "2026-10-25T23:59:00Z")).toBe(
+        "Today at 12:30 AM",
+      );
+      expect(label("2026-10-24T23:30:00Z", "2026-10-26T00:15:00Z")).toBe(
+        "Yesterday at 12:30 AM",
+      );
+      expect(label("2026-10-25T00:30:00Z", "2026-10-25T12:00:00Z")).toBe(
+        "Today at 1:30 AM",
+      );
+      expect(label("2026-10-25T01:30:00Z", "2026-10-25T12:00:00Z")).toBe(
+        "Today at 1:30 AM",
+      );
+    });
   });
 
-  test("labels earlier this week by weekday", () => {
-    const threeDaysAgo = new Date(Date.now() - 3 * 24 * 60 * 60 * 1000);
-    expect(formatDateCalendar(threeDaysAgo)).toMatch(/^Last \w+ at /);
+  describe("older dates", () => {
+    const now = "2026-12-02T09:49:04Z"; // Wednesday
+
+    test.each([
+      ["2026-11-30T18:29:00Z", "Last Monday at 6:29 PM"],
+      ["2026-11-26T18:29:00Z", "Last Thursday at 6:29 PM"],
+      ["2026-11-25T18:29:00Z", "Nov 25, 2026 at 6:29 PM"],
+      ["2025-06-15T08:05:00Z", "Jun 15, 2025 at 9:05 AM"],
+    ])("%s → %s", (date, expected) => {
+      expect(label(date, now)).toBe(expected);
+    });
   });
 
-  test("falls back to an absolute date beyond a week", () => {
-    const longAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
-    expect(formatDateCalendar(longAgo)).toMatch(/\d{4} at /);
-  });
+  describe("odd input", () => {
+    test("labels a date in the future as today", () => {
+      // Clock skew between hosts previously floored to -1 and rendered these as
+      // "Last <weekday>".
+      expect(label("2026-12-02T09:49:34Z", "2026-12-02T09:49:04Z")).toBe(
+        "Today at 9:49 AM",
+      );
+    });
 
-  test("handles an unparseable date without throwing", () => {
-    expect(formatDateCalendar("not a date")).toBe("Unknown date");
-  });
-
-  test("handles undefined without throwing", () => {
-    expect(formatDateCalendar(undefined)).toBe("Unknown date");
+    test.each([undefined, null, "not a date"])(
+      "returns Unknown date for %s without throwing",
+      (value) => {
+        expect(label(value, "2026-12-02T09:49:04Z")).toBe("Unknown date");
+      },
+    );
   });
 });

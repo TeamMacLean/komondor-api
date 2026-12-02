@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased — News date labels
+
+- `/news` `dateHuman` now counts calendar days in Europe/London instead of
+  elapsed 24-hour periods, and shows London time whatever the host timezone.
+  An item from 6:29 PM yesterday read "Today" at 9:49 AM; it now reads
+  "Yesterday". komondor-web builds the same label itself from `date`.
+
 ## Unreleased — Per-project website visibility
 
 - Added the administrative `Project.displayOnSite` flag. Only an explicit `false`

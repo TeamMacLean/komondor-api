@@ -2254,7 +2254,10 @@ paths:
         News items are created as a side effect of saving a project, sample or
         run. The response is a projection, not the stored document: `owner`
         is renamed to `user`, and `dateHuman` is a server-rendered
-        en-US string ("Today at 3:04 PM").
+        en-US string ("Today at 3:04 PM"). It counts calendar days in
+        Europe/London, whatever the host's timezone: "Today", "Yesterday",
+        "Last Monday" (2–6 days), then "Dec 1, 2026"; the time is London
+        time too.
       responses:
         "200":
           description: Up to 20 items, newest first.
