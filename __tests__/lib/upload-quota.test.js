@@ -1066,4 +1066,50 @@ describe("recoverUploadReservations", () => {
   test("reports zero rather than throwing on a missing directory", async () => {
     expect(await recoverUploadReservations(_path.join(dir, "gone"))).toBe(0);
   });
+
+  test("does not reserve a claimed upload whose blob has moved into a project", async () => {
+    // Claiming moves the blob and leaves the sidecar for the 48-hour sweep.
+    // These were re-registered on every restart: a user who had submitted
+    // eight samples was refused with "42 uploads in progress (limit 10)".
+    for (let i = 0; i < 12; i += 1) {
+      const id = i.toString(16).padStart(32, "a");
+      fs.writeFileSync(
+        _path.join(dir, `${id}.json`),
+        JSON.stringify({ id, size: 100, metadata: { owner: "amir" } }),
+      );
+    }
+
+    const recovered = await recoverUploadReservations(dir);
+
+    expect(recovered).toBe(0);
+    expect(getUserUsage("amir")).toEqual({ count: 0, bytes: 0 });
+
+    const decision = await checkUploadAllowed({
+      id: "f".repeat(32),
+      username: "amir",
+      size: 100,
+      directory: dir,
+    });
+    expect(decision.allowed).toBe(true);
+  });
+
+  test("stamps a recovered upload with its last write, so a stale one is idle-pruned", async () => {
+    writeUpload(
+      OPEN_ID,
+      { size: 100, offset: 30, metadata: { owner: "bob" } },
+      30,
+    );
+    const threeHoursAgo = new Date(Date.now() - 3 * 60 * 60 * 1000);
+    fs.utimesSync(_path.join(dir, OPEN_ID), threeHoursAgo, threeHoursAgo);
+
+    expect(await recoverUploadReservations(dir)).toBe(1);
+    expect(getUploadRecord(OPEN_ID).updatedAt).toBeCloseTo(
+      threeHoursAgo.getTime(),
+      -3,
+    );
+
+    // Idle past the 60-minute window before the restart: the next admission
+    // drops it rather than counting it for another hour.
+    expect(pruneIdleUploads()).toContain(OPEN_ID);
+  });
 });
