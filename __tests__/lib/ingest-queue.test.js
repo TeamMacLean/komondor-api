@@ -908,7 +908,9 @@ describe("failJob", () => {
       30000,
     );
     expect(update.leaseExpiresAt.getTime() - before).toBeLessThan(35000);
-    expect(Run.findByIdAndUpdate).not.toHaveBeenCalled();
+    expect(Run.findByIdAndUpdate).toHaveBeenCalledWith(runId, {
+      $set: { status: "error", statusError: "mount is unresponsive" },
+    });
   });
 
   test("backs off further on each successive attempt", async () => {
@@ -1036,19 +1038,122 @@ describe("runIngestJob", () => {
     await expect(runIngestJob(makeJob({payload:{rawFiles:[{name:"read"}],additionalFiles:[{name:"notes"}]}}))).rejects.toThrow("setup unavailable");
     expect(sortReadFiles).not.toHaveBeenCalled();
   });
-  test("a fast attachment failure drains slow raw work and preserves its diagnosis", async () => {
-    let rejectRaw, settled=false;
-    sortReadFiles.mockImplementation(()=>new Promise((_,reject)=>{rejectRaw=reject;}));
-    sortAdditionalFiles.mockImplementation(()=>{throw Error("initiating attachment failure");});
-    const work=runIngestJob(makeJob({payload:{rawFiles:[{name:"read"}],additionalFiles:[{name:"notes"}]}})).catch(e=>{settled=true;return e;});
-    await flush();expect(settled).toBe(false);
-    rejectRaw(Error("secondary raw failure"));
-    const error=await work;
-    expect(error.message).toBe("initiating attachment failure");
-    expect(error.ingestFailures.map(e=>e.message)).toEqual(["initiating attachment failure","secondary raw failure"]);
-    expect(Run.findByIdAndUpdate).toHaveBeenLastCalledWith(runId,{$set:{status:"error",statusError:"initiating attachment failure"}});
-    expect(verifyRunMd5).not.toHaveBeenCalled();
-  });
+  test.each([
+    [1, "pending"],
+    [3, "failed"],
+  ])(
+    "drains file work and persists primary/secondary errors on owned attempt %i (%s)",
+    async (attempts, expectedStatus) => {
+      let rejectRaw;
+      let settled = false;
+      sortReadFiles.mockImplementation(
+        () => new Promise((_, reject) => { rejectRaw = reject; }),
+      );
+      sortAdditionalFiles.mockImplementation(() => {
+        throw Error("initiating attachment failure");
+      });
+      const job = makeJob({
+        attempts,
+        workerId: "worker-a",
+        payload: {
+          rawFiles: [{ name: "read" }],
+          additionalFiles: [{ name: "notes" }],
+        },
+      });
+      IngestJob.findById.mockResolvedValue(job);
+      IngestJob.updateOne.mockResolvedValue({ matchedCount: 1 });
+      const work = runIngestJob(job).catch(async (error) => {
+        await failJob(job._id, error, { workerId: job.workerId });
+        settled = true;
+        return error;
+      });
+
+      await flush();
+      expect(settled).toBe(false);
+      expect(IngestJob.updateOne).not.toHaveBeenCalled();
+      expect(Run.findByIdAndUpdate).not.toHaveBeenCalled();
+      rejectRaw(Error("secondary raw failure"));
+      const error = await work;
+
+      expect(error.message).toBe("initiating attachment failure");
+      expect(error.ingestFailures.map((failure) => failure.message)).toEqual([
+        "initiating attachment failure",
+        "secondary raw failure",
+      ]);
+      expect(IngestJob.updateOne).toHaveBeenCalledWith(
+        { _id: jobId, workerId: "worker-a" },
+        expect.objectContaining({
+          $set: expect.objectContaining({
+            status: expectedStatus,
+            lastError: error.message,
+            lastErrors: error.ingestFailures,
+          }),
+        }),
+      );
+      expect(Run.findByIdAndUpdate).toHaveBeenCalledTimes(1);
+      expect(Run.findByIdAndUpdate).toHaveBeenCalledWith(runId, {
+        $set: { status: "error", statusError: error.message },
+      });
+      expect(verifyRunMd5).not.toHaveBeenCalled();
+    },
+  );
+
+  test.each([1, 3])(
+    "does not overwrite a successor's run when attempt %i fails after takeover",
+    async (attempts) => {
+      const job = makeJob({
+        attempts,
+        workerId: "worker-a",
+        payload: { rawFiles: [{ name: "read" }] },
+      });
+      const storedJob = { ...job };
+      const storedRun = { ...makeRun(), status: "pending", statusError: null };
+      Run.findById.mockResolvedValue(storedRun);
+      Run.findByIdAndUpdate.mockImplementation(async (_, update) => {
+        applyUpdate(storedRun, update);
+        return storedRun;
+      });
+      IngestJob.findById.mockImplementation(async () => ({ ...storedJob }));
+      IngestJob.updateOne.mockImplementation(async (filter, update) => {
+        const matched = Object.entries(filter).every(
+          ([key, value]) => String(storedJob[key]) === String(value),
+        );
+        if (matched) applyUpdate(storedJob, update);
+        return { matchedCount: matched ? 1 : 0 };
+      });
+      let rejectPreflight;
+      require("../../lib/attachment-preflight")
+        .preflightAdditionalFiles.mockImplementationOnce(
+          () => new Promise((_, reject) => { rejectPreflight = reject; }),
+        );
+      const work = runIngestJob(job).catch((error) =>
+        failJob(job._id, error, { workerId: job.workerId }),
+      );
+      await flush(100);
+      expect(rejectPreflight).toBeInstanceOf(Function);
+
+      // The first attempt is still waiting when its replacement finishes.
+      storedJob.workerId = null;
+      storedJob.status = "done";
+      storedRun.status = "complete";
+      storedRun.md5VerificationStatus = "complete";
+      rejectPreflight(Error("late attachment failure"));
+      await work;
+
+      expect(IngestJob.updateOne).toHaveBeenCalledWith(
+        { _id: jobId, workerId: "worker-a" },
+        expect.anything(),
+      );
+      expect(storedJob.status).toBe("done");
+      expect(storedRun).toMatchObject({
+        status: "complete",
+        statusError: null,
+        md5VerificationStatus: "complete",
+      });
+      expect(Run.findByIdAndUpdate).not.toHaveBeenCalled();
+      expect(sortReadFiles).not.toHaveBeenCalled();
+    },
+  );
 
   test("fails closed before file work when the project has left HPC", async () => {
     Project.findById.mockReturnValue({

@@ -441,6 +441,36 @@ describe("Runs API Routes", () => {
       expect(response.body.run.name).toBe("Test Run");
     });
 
+    test.each(['failed', 'pending', 'claimed'])(
+      'reports %s ingest state without exposing recovery metadata or payload',
+      async (status) => {
+        setGroups({ read: [{ _id: runGroupId }], write: [] });
+        mockRunLookup(buildRun({ status: 'error', md5VerificationStatus: 'pending' }));
+        const select = jest.fn().mockResolvedValue([
+          {
+            _id: new mongoose.Types.ObjectId(),
+            runId: singleRunId,
+            status,
+            attempts: 2,
+            maxAttempts: 3,
+            payload: { username: 'private-payload' },
+            recovery: { backupPath: '/private/backup' },
+          },
+        ]);
+        IngestJob.find.mockReturnValue({ select });
+
+        const response = await request(app).get(`/run?id=${singleRunId}`);
+
+        expect(response.status).toBe(200);
+        expect(response.body.ingest).toMatchObject({ status, attempts: 2 });
+        expect(response.body.ingest).not.toHaveProperty('payload');
+        expect(response.body.ingest).not.toHaveProperty('recovery');
+        expect(select).toHaveBeenCalledWith(
+          'runId status attempts maxAttempts lastError createdAt updatedAt'
+        );
+      }
+    );
+
     test("does not reconcile an archived run against the deleted HPC tree", async () => {
       const now = new Date();
       setGroups({ read: [{ _id: runGroupId }], write: [] });
