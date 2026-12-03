@@ -643,7 +643,7 @@ describe("file-utils", () => {
         expect(save).not.toHaveBeenCalled();
       });
 
-      it("marks the run errored when the move fails", async () => {
+      it("leaves failure status to the owning queue worker when the move fails", async () => {
         stageUpload();
         move.mockRejectedValue(new Error("EEXIST: destination already exists"));
         Read.mockImplementation(() => ({
@@ -652,7 +652,7 @@ describe("file-utils", () => {
 
         await expect(runReads()).rejects.toThrow();
 
-        expect(Run.findByIdAndUpdate).toHaveBeenCalledWith(
+        expect(Run.findByIdAndUpdate).not.toHaveBeenCalledWith(
           mockObjectId,
           expect.objectContaining({
             $set: expect.objectContaining({ status: "error" }),
@@ -1777,11 +1777,10 @@ describe("file-utils", () => {
       await expect(runTwo()).rejects.toThrow(/ENOSPC/);
 
       expect(slowFinished).toBe(true);
-      // And its row was written before the job was marked failed, rather than
-      // arriving after the run already said 'error'.
-      expect(readSave.mock.invocationCallOrder[0]).toBeLessThan(
-        Run.findByIdAndUpdate.mock.invocationCallOrder[1],
-      );
+      expect(readSave).toHaveBeenCalledTimes(1);
+      // Failure persistence belongs to the queue after all siblings settle.
+      expect(Run.findByIdAndUpdate).toHaveBeenCalledTimes(1);
+      expect(Run.findByIdAndUpdate.mock.calls[0][1].$set.status).toBe("processing");
     });
 
     it("waits for the slow sibling of a failed additional file too", async () => {
@@ -1833,7 +1832,7 @@ describe("file-utils", () => {
       expect(error.ingestFailures).toHaveLength(2);
     });
 
-    it("stores the initiating failure on the run and retains secondary diagnostics", async () => {
+    it("returns the initiating failure and secondary diagnostics without writing a run error", async () => {
       moves["a.fq"] = jest
         .fn()
         .mockRejectedValue(new Error("ENOSPC: no space left on device"));
@@ -1842,17 +1841,10 @@ describe("file-utils", () => {
         .mockRejectedValue(new Error("EROFS: read-only file system"));
 
       const error = await runTwo().catch(e => e);
-      expect(Run.findByIdAndUpdate.mock.calls.at(-1)[1].$set).not.toHaveProperty("md5VerificationStatus");
-
-      expect(Run.findByIdAndUpdate).toHaveBeenLastCalledWith(
-        mockObjectId,
-        expect.objectContaining({
-          $set: expect.objectContaining({
-            status: "error",
-            statusError: error.message,
-          }),
-        }),
-      );
+      expect(error.message).toBe(error.ingestFailures[0].message);
+      expect(error.ingestFailures).toHaveLength(2);
+      expect(Run.findByIdAndUpdate).toHaveBeenCalledTimes(1);
+      expect(Run.findByIdAndUpdate.mock.calls[0][1].$set.status).toBe("processing");
     });
   });
 

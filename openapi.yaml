@@ -1607,7 +1607,7 @@ paths:
             $ref: "#/components/schemas/ObjectId"
       responses:
         "200":
-          description: The run and both reconciliations.
+          description: The run, nullable ingest summary and both reconciliations.
           content:
             application/json:
               schema:
@@ -1615,6 +1615,8 @@ paths:
                 properties:
                   run:
                     $ref: "#/components/schemas/Run"
+                  ingest:
+                    $ref: "#/components/schemas/IngestJobSummary"
                   location:
                     $ref: "#/components/schemas/EntityLocation"
                   actualReads:
@@ -3728,7 +3730,8 @@ components:
       type: [object, "null"]
       description: |
         The ingest queue's view of a run's file processing, as reported by
-        `GET /runs/{id}/status` and `POST /runs/batch-status`.
+        `GET /run`, `GET /runs/{id}/status`, `POST /runs/batch-status` and
+        `POST /runs/{id}/reingest`.
 
         **`null` means nothing was ever queued** — which is what every run
         created before the queue existed looks like. That is not an error, and
@@ -3736,8 +3739,9 @@ components:
 
         Note this is a different axis from `Run.status`: `ingest.status` is the
         queue's record of the work, `Run.status` is the run's own lifecycle.
-        A job that exhausts `maxAttempts` is marked `failed` here and sets the
-        run to `error` with the cause in `Run.statusError`.
+        A job that exhausts `maxAttempts` is marked `failed` here. Its error is
+        mirrored onto the Run only if that record has not changed concurrently.
+        The queue status is authoritative; do not require Run.status to agree.
       properties:
         jobId:
           $ref: "#/components/schemas/ObjectId"
@@ -3760,6 +3764,15 @@ components:
         lastError:
           type: [string, "null"]
           description: Cause of the most recent failure. Null until one occurs.
+        errorCode:
+          type: [string, "null"]
+          enum: [UPLOAD_ALREADY_CONSUMED, null]
+          description: |
+            Allowlisted primary failure code; null for unknown or legacy errors.
+            UPLOAD_ALREADY_CONSUMED means a submitted additional upload was
+            already used by another record. Correct its reference before retrying.
+            This code does not identify an attachment by name and does not prove
+            all submitted files have arrived. Do not parse lastError for control flow.
         queuedAt:
           type: string
           format: date-time

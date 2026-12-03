@@ -326,7 +326,11 @@ beforeEach(() => {
   IngestJob.find = jest.fn().mockResolvedValue([]);
 
   Run.findById = jest.fn().mockResolvedValue(makeRun());
+  Run.findOne = jest.fn(({ _id }) => ({
+    select: () => ({ lean: () => Run.findById(_id) }),
+  }));
   Run.findByIdAndUpdate = jest.fn().mockResolvedValue({});
+  Run.findOneAndUpdate = jest.fn().mockResolvedValue({});
   Sample.findById = jest.fn().mockReturnValue({
     select: jest.fn().mockResolvedValue({ _id: sampleId, project: projectId }),
   });
@@ -892,6 +896,47 @@ describe("failJob", () => {
   /** The $set of the first updateOne call. */
   const firstUpdate = () => IngestJob.updateOne.mock.calls[0][1].$set;
 
+  test.each(["pending", "processing", "complete"])(
+    "does not overwrite a %s successor after releasing the failed claim", async (status) => {
+      IngestJob.findById.mockResolvedValue(makeJob({ attempts: 3 }));
+      const storedRun = {
+        ...makeRun(), status: "processing", statusError: null,
+        updatedAt: new Date("2026-12-03T00:00:00Z"),
+      };
+      Run.findById.mockImplementation(async () => ({ ...storedRun }));
+      Run.findByIdAndUpdate.mockImplementation(async (_, update) => {
+        applyUpdate(storedRun, update);
+        return storedRun;
+      });
+      Run.findOneAndUpdate.mockImplementation(async (filter, update) => {
+        if (!matchesFilter(storedRun, filter)) return null;
+        applyUpdate(storedRun, update);
+        return storedRun;
+      });
+      IngestJob.updateOne.mockImplementation(async () => {
+        // The job transition lands, then a retry updates the Run before this
+        // worker's final error write. The job fence alone cannot protect it.
+        Object.assign(storedRun, {
+          status, updatedAt: new Date("2026-12-03T00:00:01Z"),
+        });
+        return { matchedCount: 1 };
+      });
+      await failJob(jobId, new Error("previous attempt failed"), { workerId: "worker-a" });
+      expect(storedRun).toMatchObject({ status, statusError: null });
+    },
+  );
+
+  test("retains the code of an attachment preflight failure", async () => {
+    IngestJob.findById.mockResolvedValue(makeJob());
+    const error = Object.assign(new Error("Attachment already used"), {
+      code: "UPLOAD_ALREADY_CONSUMED", retryable: false,
+    });
+    await failJob(jobId, error, { retry: false, workerId: "worker-a" });
+    expect(firstUpdate().lastErrors).toEqual([
+      { message: error.message, code: error.code },
+    ]);
+  });
+
   test("returns the job to the queue with a backoff while attempts remain", async () => {
     IngestJob.findById.mockResolvedValue(
       makeJob({ attempts: 1, maxAttempts: 3 }),
@@ -908,7 +953,7 @@ describe("failJob", () => {
       30000,
     );
     expect(update.leaseExpiresAt.getTime() - before).toBeLessThan(35000);
-    expect(Run.findByIdAndUpdate).toHaveBeenCalledWith(runId, {
+    expect(Run.findOneAndUpdate).toHaveBeenCalledWith(expect.objectContaining({ _id: runId }), {
       $set: { status: "error", statusError: "mount is unresponsive" },
     });
   });
@@ -940,7 +985,7 @@ describe("failJob", () => {
       lastError: "no space left on device",
       leaseExpiresAt: null,
     });
-    expect(Run.findByIdAndUpdate).toHaveBeenCalledWith(runId, {
+    expect(Run.findOneAndUpdate).toHaveBeenCalledWith(expect.objectContaining({ _id: runId }), {
       $set: { status: "error", statusError: "no space left on device" },
     });
   });
@@ -953,7 +998,7 @@ describe("failJob", () => {
     await failJob(jobId, new Error("payload is unusable"), { retry: false });
 
     expect(firstUpdate().status).toBe("failed");
-    expect(Run.findByIdAndUpdate).toHaveBeenCalled();
+    expect(Run.findOneAndUpdate).toHaveBeenCalled();
   });
 
   test("accepts a plain string as the error", async () => {
@@ -1003,7 +1048,7 @@ describe("failJob", () => {
       workerId: "worker-a",
     });
 
-    expect(Run.findByIdAndUpdate).not.toHaveBeenCalled();
+    expect(Run.findOneAndUpdate).not.toHaveBeenCalled();
     expect(console.error).toHaveBeenCalledWith(
       expect.stringContaining("no longer holds"),
     );
@@ -1013,7 +1058,7 @@ describe("failJob", () => {
     IngestJob.findById.mockResolvedValue(
       makeJob({ attempts: 3, maxAttempts: 3 }),
     );
-    Run.findByIdAndUpdate.mockRejectedValue(new Error("run write failed"));
+    Run.findOneAndUpdate.mockRejectedValue(new Error("run write failed"));
 
     await expect(failJob(jobId, new Error("boom"))).resolves.toBeUndefined();
     expect(firstUpdate().status).toBe("failed");
@@ -1090,8 +1135,8 @@ describe("runIngestJob", () => {
           }),
         }),
       );
-      expect(Run.findByIdAndUpdate).toHaveBeenCalledTimes(1);
-      expect(Run.findByIdAndUpdate).toHaveBeenCalledWith(runId, {
+      expect(Run.findOneAndUpdate).toHaveBeenCalledTimes(1);
+      expect(Run.findOneAndUpdate).toHaveBeenCalledWith(expect.objectContaining({ _id: runId }), {
         $set: { status: "error", statusError: error.message },
       });
       expect(verifyRunMd5).not.toHaveBeenCalled();
@@ -2042,6 +2087,54 @@ describe("re-run after a partial failure: the real move-and-pair pipeline", () =
     }
   });
 
+  test("a late failure in the real raw-file pipeline cannot overwrite a successor", async () => {
+    const job = makeJob({
+      workerId: "worker-a",
+      payload: {
+        rawFiles: [{ name: "late.fq", relativePath: "batch" }],
+        rawFilesUploadInfo: { method: "hpc-mv" },
+      },
+    });
+    const storedRun = {
+      ...makeRun(), status: "pending", statusError: null,
+      getRelativePath: async () => RUN_REL_PATH,
+    };
+    Run.findById.mockImplementation(async () => storedRun);
+    Run.findByIdAndUpdate.mockImplementation(async (_, update) => {
+      applyUpdate(storedRun, update);
+      return storedRun;
+    });
+    let started;
+    const moving = new Promise(resolve => { started = resolve; });
+    let rejectMove;
+    File.mockImplementation(data => ({
+      save: async () => ({
+        _id: new mongoose.Types.ObjectId(), originalName: data.originalName,
+        path: data.path,
+        moveToFolderAndSave: () => new Promise((_, reject) => {
+          rejectMove = reject;
+          started();
+        }),
+      }),
+    }));
+    await fsp.mkdir(_path.join(hpcRoot, "batch"), { recursive: true });
+    await fsp.writeFile(_path.join(hpcRoot, "batch", "late.fq"), "ACGT\n");
+    IngestJob.findById.mockResolvedValue(job);
+    IngestJob.updateOne.mockResolvedValue({ matchedCount: 0 });
+    const work = runIngestJob(job).catch(error =>
+      failJob(job._id, error, { workerId: job.workerId }),
+    );
+    await moving;
+    Object.assign(storedRun, {
+      status: "complete", statusError: null, md5VerificationStatus: "complete",
+    });
+    rejectMove(new Error("late raw transfer failure"));
+    await work;
+    expect(storedRun).toMatchObject({
+      status: "complete", statusError: null, md5VerificationStatus: "complete",
+    });
+  });
+
   test("moves only the remaining file, links the pair, and completes the run", async () => {
     resolveLibraryType({ paired: true });
     const r1 = await movedDoc("retry_R1.fq", "raw");
@@ -2244,7 +2337,7 @@ describe("startIngestWorker", () => {
         }),
       }),
     );
-    expect(Run.findByIdAndUpdate).toHaveBeenCalledWith(runId, {
+    expect(Run.findOneAndUpdate).toHaveBeenCalledWith(expect.objectContaining({ _id: runId }), {
       $set: {
         status: "error",
         statusError:
@@ -2298,8 +2391,8 @@ describe("startIngestWorker", () => {
         $set: expect.objectContaining({ status: "failed" }),
       }),
     );
-    expect(Run.findByIdAndUpdate).toHaveBeenCalledWith(
-      runId,
+    expect(Run.findOneAndUpdate).toHaveBeenCalledWith(
+      expect.objectContaining({ _id: runId }),
       expect.objectContaining({
         $set: expect.objectContaining({ status: "error" }),
       }),

@@ -118,7 +118,7 @@ const projectForRun = (run) => projectForSample(run && run.sample);
 // Only what the status endpoints report: a job's payload is the whole submitted
 // file list and must not be pulled into a status response.
 const INGEST_JOB_FIELDS =
-  "runId status attempts maxAttempts lastError createdAt updatedAt";
+  "runId status attempts maxAttempts lastError lastErrors.code createdAt updatedAt";
 
 /**
  * The ingest jobs for a set of runs, keyed by run id. Looked up by idempotency
@@ -157,6 +157,11 @@ const summariseIngestJob = (job) =>
         attempts: job.attempts,
         maxAttempts: job.maxAttempts,
         lastError: job.lastError || null,
+        // Only a recognised primary cause may drive a corrective UI. Neither
+        // private diagnostics nor an unrelated secondary error are a contract.
+        errorCode: job.lastErrors?.[0]?.code === "UPLOAD_ALREADY_CONSUMED"
+          ? "UPLOAD_ALREADY_CONSUMED"
+          : null,
         queuedAt: job.createdAt,
         updatedAt: job.updatedAt,
       }
