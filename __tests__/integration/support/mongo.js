@@ -7,6 +7,7 @@
  */
 
 const mongoose = require("mongoose");
+mongoose.set('strictQuery', false);
 const { resolveMongoUri } = require("../../../lib/utils/validateEnv");
 
 /**
@@ -48,9 +49,6 @@ const connect = async () => {
   const uri = process.env.MONGODB_URI.trim();
 
   await mongoose.connect(uri, {
-    useNewUrlParser: true,
-    useCreateIndex: true,
-    useUnifiedTopology: true,
     serverSelectionTimeoutMS: 10000,
   });
 };

@@ -4,6 +4,7 @@ const path = require("path");
 const crypto = require("crypto");
 require("dotenv").config({ path: path.resolve(__dirname, "../.env") });
 const mongoose = require("mongoose");
+mongoose.set('strictQuery', false);
 mongoose.set("autoIndex", false);
 mongoose.set("autoCreate", false);
 const registration = require("../lib/archive-registration");
@@ -51,7 +52,7 @@ async function main(args = process.argv.slice(2)) {
   if (options.help) { process.stdout.write(usage); return; }
   if (!process.env.MONGODB_URI || !process.env.DATASTORE_ROOT) throw Error("Set explicit MONGODB_URI and DATASTORE_ROOT");
   await mongoose.connect(process.env.MONGODB_URI, {
-    autoIndex: false, autoCreate: false, useNewUrlParser: true, useUnifiedTopology: true, serverSelectionTimeoutMS: 10000,
+    autoIndex: false, autoCreate: false, serverSelectionTimeoutMS: 10000,
   });
   try {
     const db = mongoose.connection.db;

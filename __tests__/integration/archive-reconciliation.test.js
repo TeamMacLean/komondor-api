@@ -67,7 +67,7 @@ test("resumes a crash after atomic database write without duplicate rows/history
 test("normal queries, saves and bulk writes cannot change provenance or reactivate retired records",async()=>{
  await migration.apply(await setup());
  await expect(File.updateOne({_id:ids.file},{$set:{"reconciliation.currentObservation.md5":"fake"}})).rejects.toThrow(/administrative/);
- expect((await File.updateOne({_id:ids.file},{$set:{path:"/g/p/wrong"}})).n).toBe(0);
+ expect((await File.updateOne({_id:ids.file},{$set:{path:"/g/p/wrong"}})).matchedCount).toBe(0);
  expect((await File.bulkWrite([{updateOne:{filter:{_id:ids.file},update:{$set:{path:"/g/p/wrong"}}}}])).modifiedCount).toBe(0);
  const file=await File.findById(ids.file);file.path="/g/p/wrong";await expect(file.save()).rejects.toThrow(/pinned/);
  expect((await Project.deleteOne({_id:ids.empty})).deletedCount).toBe(0);

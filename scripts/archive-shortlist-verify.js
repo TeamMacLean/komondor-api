@@ -28,6 +28,7 @@ const path = require("path");
 require("dotenv").config({ path: path.resolve(__dirname, "../.env") });
 
 const mongoose = require("mongoose");
+mongoose.set('strictQuery', false);
 
 // Operator tooling must not build indexes on the production database merely
 // by loading the models; the API process owns index creation at its startup.
@@ -396,8 +397,6 @@ const main = async () => {
     await mongoose.connect(resolveMongoUri(process.env), {
       autoIndex: false,
       autoCreate: false,
-      useNewUrlParser: true,
-      useUnifiedTopology: true,
       serverSelectionTimeoutMS: 10_000,
     });
   } catch (error) {

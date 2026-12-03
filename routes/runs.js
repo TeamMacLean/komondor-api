@@ -355,8 +355,10 @@ router
 
       require("../lib/physical-file-path").attachFileLocations(run.rawFiles, project);
       require("../lib/physical-file-path").attachFileLocations(run.additionalFiles, project);
+      const ingestJobs = await findIngestJobs([run._id]);
       res.status(200).send({
         run,
+        ingest: summariseIngestJob(ingestJobs.get(String(run._id))),
         location: locationFor(project, run.path, { includeRaw: true }),
         actualReads,
         actualAdditionalFiles,

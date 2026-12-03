@@ -1,4 +1,5 @@
 const mongoose = require("mongoose");
+mongoose.set('strictQuery', false);
 const LibraryType = require("./models/options/LibraryType");
 const SequencingTechnology = require("./models/options/SequencingTechnology");
 const LibrarySource = require("./models/options/LibrarySource");
@@ -283,9 +284,7 @@ function libraryStrategy() {
 }
 
 try {
-  mongoose.connect("mongodb://localhost:27017/komondor", {
-    useNewUrlParser: true,
-  });
+  mongoose.connect("mongodb://localhost:27017/komondor");
 } catch (err) {
   console.error(err);
 }

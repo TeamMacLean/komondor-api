@@ -21,8 +21,8 @@ jobs:
 
       # node-version-file reads .nvmrc, which pins 24. If .nvmrc is ever
       # removed, replace this with `node-version: '20.x'` rather than letting
-      # the runner's default float — the mongoose 5 / tus-node-server stack in
-      # this repo is not tested against arbitrary Node majors.
+      # the runner's default float — this dependency stack is not tested
+      # against arbitrary Node majors.
       - name: Set up Node
         uses: actions/setup-node@v4
         with:
@@ -198,28 +198,10 @@ jobs:
 
       # THRESHOLD: fail on any CRITICAL advisory that has not been triaged.
       #
-      # A plain "fail on critical" gate would red this build on its first run,
-      # which is worth spelling out because it is easy to assume otherwise. As
-      # of this workflow landing the tree reports 4 critical / 41 high / 67
-      # moderate / 9 low across 310 audited packages — but those 4 criticals
-      # are all the SAME advisory (1117404, mongoose search injection) counted
-      # once per dependency path, and mongoose is a DIRECT dependency pinned at
-      # ^5.13.23 whose fix is >=6.13.6: a major upgrade, not a patch bump. The
-      # models in this repo use mongoose-5 APIs throughout (`execPopulate()`,
-      # `useCreateIndex`), so it is a project, not a lockfile edit.
-      #
-      # So the gate is keyed on advisory ID rather than on severity alone: a
-      # NEW critical fails the build immediately, while the one known, tracked,
-      # cannot-be-patched finding is listed in TRIAGED below with its reason.
-      # That keeps the signal real. A gate everybody has learned to ignore
-      # protects nothing.
-      #
-      # NEXT RATCHET: high (currently 4 distinct advisories — mongoose 1118999,
-      # nodemailer 1121191 and 1123478, path-to-regexp 1115527). path-to-regexp
-      # is the cheap one: 0.1.12 -> 0.1.13 via a resolution or an express bump.
-      # Once those are cleared, extend this step to fail on high as well.
-      # nightly.yml already reports what that stricter gate would say, so the
-      # remaining backlog is visible without blocking anyone.
+      # The Mongoose migration removed the previously accepted critical advisory.
+      # No critical advisories are currently exempted. Keep the complete-result
+      # checks below: an unavailable registry is a failed audit, not a clean one.
+      # Existing high-severity findings remain visible for separate remediation.
       - name: Dependency audit
         run: |
           # yarn exits with a bitmask of the severities present
@@ -239,13 +221,7 @@ jobs:
           // means "known, tracked, and not fixable by a version bump we can
           // take today" — never "noisy, make it go away". Remove an entry the
           // moment its fix is shipped.
-          const TRIAGED = new Map([
-            [
-              1117404,
-              "mongoose search injection. Installed 5.13.23; patched >=6.13.6, " +
-                "a major upgrade — models/ depends on mongoose-5 APIs. Tracked as its own piece of work.",
-            ],
-          ]);
+          const TRIAGED = new Map();
 
           const raw = fs.readFileSync("audit.json", "utf8");
 

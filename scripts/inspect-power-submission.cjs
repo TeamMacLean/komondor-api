@@ -578,13 +578,11 @@ async function main(args = process.argv.slice(2)) {
       );
     const { MongoClient, ObjectId } = apiRequire("mongoose").mongo;
     client = new MongoClient(uri, {
-      useNewUrlParser: true,
-      useUnifiedTopology: true,
       serverSelectionTimeoutMS: 10000,
       connectTimeoutMS: 10000,
       socketTimeoutMS: 20000,
       readPreference: "primary",
-      poolSize: 2,
+      maxPoolSize: 2,
     });
     await client.connect();
     const report = await collect(

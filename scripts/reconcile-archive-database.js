@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 const fs=require("fs"),path=require("path"),crypto=require("crypto");
 const mongoose=require("mongoose");
+mongoose.set('strictQuery', false);
 mongoose.set("autoIndex",false);mongoose.set("autoCreate",false);
 const migration=require("../lib/archive-reconciliation");
 const {readRegular,encode}=require("../lib/archive-registration");
@@ -18,7 +19,7 @@ async function main(args=process.argv.slice(2)){
   if(flags.some(f=>!options[f]))throw Error("Missing required argument");
   require("dotenv").config({path:path.resolve(__dirname,"../.env")});
   if(!process.env.MONGODB_URI||!process.env.DATASTORE_ROOT)throw Error("Explicit MONGODB_URI and DATASTORE_ROOT required");
-  await mongoose.connect(process.env.MONGODB_URI,{autoIndex:false,autoCreate:false,useNewUrlParser:true,useUnifiedTopology:true,serverSelectionTimeoutMS:10000});
+  await mongoose.connect(process.env.MONGODB_URI,{autoIndex:false,autoCreate:false,serverSelectionTimeoutMS:10000});
   try{
     const db=mongoose.connection.db;if(db.databaseName!==options.database)throw Error("Wrong database");
     const [info]=await db.listCollections({name:"projects"}).toArray();

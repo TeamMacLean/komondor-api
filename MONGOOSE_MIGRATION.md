@@ -1,48 +1,62 @@
-# Mongoose 5.13 → 7.x migration plan
+# Mongoose 5.13 → 6.13 migration status and 7.x plan
 
-`package.json` pins `mongoose@^5.13.23`. Mongoose 5 has been end-of-life since
-2024 and carries three open advisories, one of them critical:
+## Development status — 3 December 2026
 
-| Severity | Advisory                                                                   | Patched in |
-| -------- | -------------------------------------------------------------------------- | ---------- |
-| critical | Mongoose search injection                                                  | ≥ 6.13.6   |
-| high     | Improper sanitization of `$nor` in `sanitizeFilter`                        | ≥ 6.13.9   |
-| moderate | Prototype pollution in update casting via `__proto__`-prefixed dotted path | ≥ 6.13.10  |
+The development branch upgrades the resolved Mongoose version from **5.13.23
+to exactly 6.13.13**, with **`mongodb@4.17.2` explicitly declared** for native
+driver scripts. This migration has not been deployed to production.
 
-There is no fix on the 5.x line, so the only way to close them is to move up.
+The critical advisory [GHSA-pcrw-h46h-c93h](https://github.com/advisories/GHSA-pcrw-h46h-c93h)
+allows `countDocuments()` to ignore `sanitizeFilter`. Its 6.x fix is 6.13.11;
+6.13.13 also includes subsequent fixes. The old behaviour was reproduced on
+5.13.23: an operator object returned both fixture records despite
+`sanitizeFilter: true`. The upgraded regression rejects that operator and
+still accepts a normal scalar filter. No audit exemptions have been added.
 
-This is written as a plan rather than a patch on purpose. **Do not bump the
-version until the gate in Stage 0 exists and passes.** The reason is in the
-next section.
+| Check | Status |
+| --- | --- |
+| Baseline migration and atomic-claim tests, Mongoose 5.13.23 / real MongoDB 6.0.30 | Passed: 7 tests |
+| Upgraded migration, atomic-claim and count-sanitisation suites | Passed: 3 suites, 8 tests |
+| Full unit suite and coverage gate | Passed: 86 suites, 2,381 tests; statements 79.75%, branches 71.34%, functions 76.25%, lines 81.5% |
+| Focused retention repair integration | Passed: 24 tests, including 12 malformed-BSON cases and 4 concurrent-change guards |
+| Full integration suite | 154/155 tests passed; 17/18 suites passed. One unchanged baseline failure is documented below |
+| Dependency audit | CI policy passed: 0 critical; 7 distinct high findings remain in other dependencies (raw Yarn audit exit 14) |
+| Syntax checks for active JavaScript entrypoints | Passed |
+| BSON backup compatibility | Type round-trips and all recovery/archive integration suites passed |
+| Frozen lockfile installation | Passed; exact Mongoose 6.13.13 / MongoDB driver 4.17.2 / BSON 1.1.6 verified |
+| Production indexes, MongoDB version and deployment | Not checked/deployed; required before deployment |
 
-Line numbers below are as of the working tree at the time of writing. Each
-section carries the grep that produced it; re-run it before acting.
+The remaining integration failure is
+`__tests__/integration/project-site-visibility.test.js:502`: its retention
+report expects a hidden project but receives `[]`. The same failure was
+reproduced on clean commit `8bb8fce` with Mongoose 5.13.23. It is an inherited
+failure outside this migration; the full integration run is therefore **not
+fully green**. All recovery, archive and preservation suites pass.
+
+Mongoose 6 has limited support until **1 February 2027**. It is the first step
+in the repository's **5 → 6 → 7** plan, not the long-term endpoint. Keeping the
+major upgrades separate makes compatibility failures easier to isolate.
+
+The inventory below explains the changes and the remaining 7.x checks. Its
+line references are historical; re-run the searches before the next stage.
 
 ---
 
-## The gate: this cannot be verified by the suite we have
+## The gate: real database behaviour, alongside unit tests
 
-`yarn test` will pass on Mongoose 6 or 7 without proving anything. Every test
-that touches a model either mocks the model outright (`jest.mock("../../models/…")`)
-or builds a document and validates it in memory. **No test in the suite executes
-a query against a MongoDB server**, and `mongodb-memory-server` is not a
-dependency.
-
-That matters because almost every breaking change below is in _query
-behaviour_: which documents come back, what the write result looks like, and
-whether an unknown filter path is honoured or silently dropped. None of that is
-observable without a server.
-
-Before Stage 2, there must be an integration suite that runs against a real
-mongod (`mongodb-memory-server` in CI, or a disposable container) and covers at
-minimum:
+Unit mocks cannot establish query permissions, population, result shapes or
+atomic claims. A real MongoDB integration gate now exists in
+`__tests__/integration/mongoose-migration.test.js`,
+`ingest-queue-concurrency.test.js` and `mongoose-count-sanitization.test.js`.
+The baseline and upgrade checks above used an isolated local MongoDB 6.0.30,
+not production. The migration gate covers:
 
 - `iCanSee` on `Project`, `Sample`, `Run` and `NewsItem` — for an admin, a
   member of one group, a `FULL_RECORDS_ACCESS_USERS` user, and a user with no
   groups. This is the permission boundary, and it is a _query filter_, which is
   exactly what `strictQuery` changes.
 - `Group.GroupsIAmIn` with and without soft-deleted groups.
-- The populate paths listed in section 2 — every one of them, because
+- The document-populate hooks and path construction listed in section 2, because
   `strictPopulate` turns a typo into a thrown error at runtime rather than an
   empty field.
 - One write of each shape: `updateOne`, `updateMany`, `deleteOne`,
@@ -51,50 +65,51 @@ minimum:
 - `lib/ingest-queue.js` `claimNextJob` against a real server, since the whole
   point of that function is an atomic `findOneAndUpdate` and the atomicity is a
   server property, not a mongoose one.
+- `countDocuments()` with normal and injected filter values, proving that
+  `sanitizeFilter` is applied on the upgraded version.
 
-Until that exists, a version bump is a change nobody can review: the suite is
-green either way.
+Run the full integration suite with an isolated test `MONGODB_URI` before
+deployment; a passing unit suite is not a substitute. The new migration and
+count-sanitisation tests refuse non-loopback or unexpected database targets.
 
 ---
 
-## Blocker inventory
+## Compatibility inventory
 
-### 1. Connection and query options removed in Mongoose 6
+### 1. Connection and query options — implemented for Mongoose 6
 
 Mongoose 6 dropped the deprecation-shim options entirely ("No More Deprecation
 Warning Options"). They are not ignored — the driver rejects the unknown keys,
 so the process fails at connect time.
 
 ```
-grep -rn "useNewUrlParser\|useCreateIndex\|useUnifiedTopology\|useFindAndModify" --include="*.js" .
+rg -n 'useNewUrlParser|useCreateIndex|useUnifiedTopology|useFindAndModify' server.js add_default_*.js lib models routes scripts __tests__/integration/support
 ```
 
 | Call site                    | Option                     | Action                 |
 | ---------------------------- | -------------------------- | ---------------------- |
-| `server.js:364`              | `useNewUrlParser: true`    | delete                 |
-| `server.js:365`              | `useCreateIndex: true`     | delete — see section 7 |
-| `server.js:366`              | `useUnifiedTopology: true` | delete                 |
-| `add_default_groups.js:149`  | `useNewUrlParser: true`    | delete                 |
-| `add_default_options.js:287` | `useNewUrlParser: true`    | delete                 |
+| `server.js`                  | `useNewUrlParser: true`    | removed                |
+| `server.js`                  | `useCreateIndex: true`     | removed; see section 7 |
+| `server.js`                  | `useUnifiedTopology: true` | removed                |
+| `add_default_groups.js`      | `useNewUrlParser: true`    | removed                |
+| `add_default_options.js`     | `useNewUrlParser: true`    | removed                |
 
 `serverSelectionTimeoutMS` at `server.js:367` is a driver option and stays.
 
-**DONE:** `routes/projects.js` no longer passes `useFindAndModify: false`. It
-was the one to look at twice — a _query_ option on a `findByIdAndUpdate` rather
-than a connection option, so no startup smoke test would have caught it. On
-mongoose 5.13 the query now falls back to the global default (`true`), which
-returns the driver's `findAndModify` DeprecationWarning to the logs until the
-mongoose 6 bump. That is the trade this document's Stage 1 chose.
+`routes/projects.js` already stopped passing `useFindAndModify: false`.
+Removed connection shims have also been checked in active maintenance scripts
+and test entrypoints. Native driver connections use `maxPoolSize`, with the
+explicit `mongodb@4.17.2` dependency replacing reliance on a transitive driver.
 
-### 2. `execPopulate()` removed in Mongoose 6
+### 2. `execPopulate()` — eight call sites migrated with the version bump
 
 In Mongoose 6 `doc.populate()` returns a promise directly and `execPopulate()`
-no longer exists. Every one of these throws `TypeError: doc.populate(...).execPopulate is not a function`
-on first use — at runtime, inside a `pre("save")` hook in most cases, which is
-the worst place to find out.
+no longer exists. Retaining an old call would throw
+`TypeError: doc.populate(...).execPopulate is not a function` at runtime,
+including inside document hooks.
 
 ```
-grep -rn "execPopulate" --include="*.js" .
+rg -n 'execPopulate' models lib routes scripts
 ```
 
 | Call site                     | Context                         |
@@ -108,8 +123,11 @@ grep -rn "execPopulate" --include="*.js" .
 | `models/Sample.js:121`        | `pre("validate")` path building |
 | `models/Sample.js:225`        | `getRelativePath`               |
 
-The rewrite is mechanical — `await doc.populate("file")` — and it is
-**forward-compatible with Mongoose 5.13**, so it belongs in Stage 1.
+All eight call sites now await `doc.populate(...)` directly. **This is not
+compatible with Mongoose 5.13:** there `doc.populate()` returns the document,
+and awaiting it does not execute population. The removed `execPopulate()`
+calls and the dependency upgrade must therefore ship and roll back together.
+The earlier plan's claim that this rewrite could be deployed on 5 was wrong.
 
 ### 3. `strictQuery` changes twice
 
@@ -125,10 +143,10 @@ filters — `iCanSee` and `GroupsIAmIn` — where a dropped clause means returni
 records the user may not see. That failure is invisible: no error, no log, just
 more rows.
 
-Do not rely on the default in either version. Set it explicitly next to
-`mongoose.connect()` in `server.js` (`mongoose.set("strictQuery", false)`) so
-the behaviour is the same before and after each bump, and the bump changes one
-thing at a time.
+Implemented: `mongoose.set('strictQuery', false)` is explicit in the server,
+seed scripts, active maintenance entrypoints and integration connection helper.
+Keep it explicit for the next upgrade. The real database gate checks that an
+unknown filter path is retained and does not broaden the result set.
 
 ### 4. Driver 4 write-result shapes (Mongoose 6)
 
@@ -136,7 +154,7 @@ thing at a time.
 `n`/`nModified`; `deleteOne`/`deleteMany` return `{ acknowledged, deletedCount }`.
 
 ```
-grep -rn "\.updateOne(\|\.updateMany(\|\.deleteOne(\|\.deleteMany(" --include="*.js" .
+rg -n '\.(updateOne|updateMany|deleteOne|deleteMany)\(' lib routes models scripts
 ```
 
 | Call site                                                               | Reads the result?                                  | Action               |
@@ -147,8 +165,9 @@ grep -rn "\.updateOne(\|\.updateMany(\|\.deleteOne(\|\.deleteMany(" --include="*
 | `lib/ingest-queue.js:190, 228, 251`                                     | no                                                 | none                 |
 | `routes/projects.js:224`, `routes/samples.js:313`, `routes/runs.js:388` | no                                                 | none                 |
 
-Nothing here breaks. It is listed so the next person does not have to re-derive
-that.
+The real database migration gate exercises these result shapes and the
+`new: true` return value. Queue code accepts both legacy and current counts.
+The archive integration assertion was updated from `.n` to `.matchedCount`.
 
 ### 5. Callbacks dropped in Mongoose 7
 
@@ -156,12 +175,11 @@ Mongoose 7 removed callback support from every model and query method; passing
 one throws.
 
 ```
-grep -rn "function (err\|function(err\|(err, " --include="*.js" --exclude-dir=__tests__ .
+rg -n 'function ?\(err|\(err, ' server.js app.js lib models routes scripts
 ```
 
-**There are no callback-style mongoose calls in this codebase.** The four hits
-are `app.js:267` and `routes/auth.js:169` (Express error handlers) and
-`lib/ldap.js:125, 142` (ldapauth-fork callbacks). Neither is mongoose.
+The original inventory found no callback-style Mongoose calls. Its hits were
+Express error handlers and LDAP callbacks. Recheck active code before 7.x.
 
 Every query is already `await`ed or `.then()`ed, including the nine `.exec()`
 call sites (`routes/projects.js:74`, `routes/samples.js:34, 60, 100`,
@@ -170,7 +188,7 @@ call sites (`routes/projects.js:74`, `routes/samples.js:34, 60, 100`,
 ### 6. Removed `Model.count()`, `Model.update()`, `Model.remove()`
 
 ```
-grep -rn "\.count(\|\.update(\|\.remove(" --include="*.js" .
+rg -n '\.(count|update|remove)\(' lib models routes scripts
 ```
 
 **No call sites.** The only hits are `crypto` hash `.update()` in
@@ -179,16 +197,16 @@ grep -rn "\.count(\|\.update(\|\.remove(" --include="*.js" .
 
 ### 7. `autoCreate` and index builds (Mongoose 6)
 
-`useCreateIndex` is gone (section 1) and `autoIndex`/`autoCreate` default to
-`true`, so the API process asks the server to build any missing index at
-startup. On a large collection that is a foreground cost paid during a deploy,
-in the process that is meant to be answering health checks.
+`useCreateIndex` is gone (section 1). Review `autoCreate` (collection creation)
+and `autoIndex` (declared index creation): startup database work can delay
+readiness on a large production database.
 
-Before Stage 2, check what indexes the running database actually has against
-the ones the schemas declare — `unique` on `models/User.js:4`,
-`models/AdditionalFile.js:15`, `models/IngestJob.js:42`, and the `index: true`
-paths in `models/IngestJob.js`. If any is missing in production, build it by
-hand ahead of the deploy and set `autoIndex: false` for the app connection.
+**Predeployment check still outstanding:** compare production indexes with
+all schema declarations, especially unique indexes and the ingest claim
+indexes. No production index inventory or index changes were performed for
+this development migration. If required indexes are missing, plan their
+creation before deployment; do not disable automatic index creation without
+first ensuring the required indexes exist.
 
 ### 8. `findOneAndUpdate` return document — **not** a change
 
@@ -215,17 +233,19 @@ No action. Do not "fix" these by removing `new: true`.
 ### 9. `ObjectId` requires `new` (Mongoose 7)
 
 ```
-grep -rn "Types.ObjectId(" --include="*.js" .
+rg -n 'Types\.ObjectId\(' lib models routes scripts __tests__
 ```
 
-Every construction site already uses `new`, and all of them are in `__tests__`.
-Production code only calls `mongoose.Types.ObjectId.isValid()`
-(`routes/options.js:84`), which is unaffected. No action.
+Production construction sites now exist in routes and maintenance scripts;
+the current calls use `new`. `mongoose.Types.ObjectId.isValid()` is unaffected.
+Re-run the search before the 7.x upgrade rather than relying on the older
+inventory, which incorrectly said all construction was confined to tests.
 
 ### 10. `Schema.Types.Mixed`
 
-There is exactly one Mixed path in the codebase: `models/IngestJob.js:47`,
-`payload`, which holds the slice of a request body an ingest needs to replay.
+`IngestJob.payload` holds the data an ingest needs to replay. Mixed paths also
+exist for project registration and reconciliation metadata; the earlier
+inventory's claim that there was only one is obsolete.
 
 Mixed behaviour is not a 5→7 change, but it is the field most likely to be
 blamed for one, so the two rules it has always had are worth writing down
@@ -233,11 +253,12 @@ before anyone goes looking:
 
 - mongoose cannot detect an in-place mutation of a Mixed value. Anything that
   edits `job.payload.rawFiles` in place must call `job.markModified("payload")`
-  before saving, or the write is a no-op. Today nothing mutates it — it is
-  written once at enqueue and read back — and it should stay that way.
-- Nothing is cast or validated inside `payload`, so it must never be used in a
-  query filter. A user-supplied object reaching a filter is the shape of the
-  critical search-injection advisory this migration exists to close.
+  before saving, or the write is a no-op. Queue/recovery code replaces stored
+  payloads explicitly; preserve that distinction from an in-place edit.
+- Nothing is cast or validated inside a Mixed value. Validate request payloads
+  before storage, and do not pass unvalidated request objects into query filters.
+  Comparing a trusted stored payload for an expected-state update is different
+  from accepting query operators supplied by a caller.
 
 ### 11. Also inherited from the 6.x jump
 
@@ -245,66 +266,82 @@ Not blockers here, but they are the ones that bite in codebases like this one,
 and each was checked:
 
 - **`strictPopulate` (6)**: populating a path the schema does not know now
-  throws. All 40 populate call sites name either a real path or a declared
+  throws. The inventory checks for a real schema path or a declared
   virtual — `samples`/`additionalFiles` (`models/Project.js:146, 153`),
   `additionalFiles`/`rawFiles` (`models/Run.js:167, 173`), `runs`/
-  `additionalFiles` (`models/Sample.js:202, 209`). Clean, but this is the check
-  that most needs the integration suite behind it.
+  `additionalFiles` (`models/Sample.js:202, 209`). Keep the real integration
+  coverage behind this check; mocked population alone cannot establish it.
 - **Duplicate query execution (6)**: executing the same query object twice now
   throws. `Model.iCanSee(user)` returns a `Query` that callers chain onto
   (`routes/search.js:58`, `routes/runs.js:40`, `routes/projects.js:31`,
   `routes/news.js:53`); each awaits it once. Any future helper that returns a
   Query and hands it to two callers will now fail loudly instead of silently
   running twice.
-- **`Model.exists()` returns a lean document instead of a boolean (6)**: no
-  call sites.
+- **`Model.exists()` returns a lean document instead of a boolean (6)**:
+  existing file-collision, visibility and registration checks use truthiness.
+  Preserve that behaviour rather than comparing the result with `true`.
 - **Version requirements**: Mongoose 6 needs Node ≥ 12, Mongoose 7 needs
   Node ≥ 14.20.1. `.nvmrc` pins 24. Fine.
+
+### 12. Retention updates must compare the exact stored BSON
+
+Mongoose 6 casts a literal to the Date schema when a `$expr.$eq` comparison
+places the date field first. That broke the retention repair's expected-state
+check for malformed stored values. In `routes/projects.js`, the comparison
+now puts the literal first: `{ $eq: [{ $literal: value }, "$preserveOnHpcUntil"] }`.
+Equality is symmetric, and this order preserves the exact raw BSON comparison
+instead of converting it before MongoDB sees it. Four concurrent-change
+regressions cover the repair guard. All 24 focused retention tests pass,
+including the 12 malformed-BSON repair cases, and the preservation suite also
+passes in the final full integration run.
 
 ---
 
 ## Staged plan
 
-### Stage 0 — build the gate (no version change)
+### Stage 0 — establish the baseline — completed
 
-Add the integration suite described above, running against a real mongod, and
-wire it into CI as a separate job from `yarn test`. Land it on Mongoose 5.13 and
-watch it pass there first: a suite written against the new version proves
-nothing about the old one, and the point of this suite is to compare.
+The migration and atomic-claim suites passed all seven tests on Mongoose
+5.13.23 against real MongoDB 6.0.30. The separate count-sanitisation probe
+demonstrated the old bug before the version change. CI already has a separate
+real MongoDB integration job; the new suites belong to that gate.
 
-### Stage 1 — changes that are correct on 5.13 today (no version change)
+### Stage 1 — prepare compatibility changes — completed with Stage 2
 
-All of these are forward-compatible, so they can land, deploy and bake
-separately from the bump:
+Keep `strictQuery: false` explicit and remove obsolete query options. The
+eight `execPopulate()` replacements and removed connection shims are bundled
+with the Mongoose 6 upgrade: they must not be deployed independently on 5.
+Production index inspection remains a separate predeployment requirement.
 
-1. Replace the eight `execPopulate()` call sites (section 2) with
-   `await doc.populate(…)`.
-2. ~~Delete `useFindAndModify: false` at `routes/projects.js:131`.~~ **DONE** —
-   `grep -rn "useFindAndModify" --include="*.js" .` is now empty.
-3. Set `mongoose.set("strictQuery", false)` explicitly in `server.js` (section 3).
-4. Confirm production indexes match the schemas (section 7).
+### Stage 2 — 5.13.23 → 6.13.13 — implemented in development
 
-Deploy and let it run. If something breaks, it breaks against a version whose
-behaviour is already known.
+The dependency and compatibility changes are in place, including an explicit
+native `mongodb@4.17.2` dependency. The focused real-database gate passes all
+eight tests, and the full unit/coverage run passes. Full integration passes
+154/155 tests; the one reproduced baseline failure and the audit's remaining
+findings are recorded above.
+The frozen lockfile install reproduced the exact dependency versions without
+changing versions for existing unchanged dependency selectors.
 
-### Stage 2 — 5.13 → 6.x
+`bson@1.1.6` is deliberately retained for the existing `new BSON()` recovery
+backup format. Round-trips between BSON 1 and driver 4 have been checked for
+ObjectId, Date, Long, Timestamp, Decimal128 and Binary. All recovery/archive
+integration suites pass with the upgraded native driver.
 
-This is the real jump: it takes the MongoDB driver from 3.x to 4.x. Bump to the
-latest 6.x (≥ 6.13.10, which clears all three advisories) and:
-
-1. Delete the connection options (section 1).
-2. Run the Stage 0 suite. Pay attention to permission filters first.
-3. Watch a staging deploy for index builds at startup (section 7).
-
-Bake this in production before Stage 3. Two majors in one deploy makes a
-regression un-bisectable.
+Before production: account for the inherited integration failure, confirm the
+audit result for the release, inspect production indexes, and check startup/readiness in the
+deployment environment. Native driver 4 requires MongoDB server **3.6 or newer**;
+the production server version has not yet been checked. Deploy
+the code, manifest and lockfile together, then observe this major upgrade
+before Stage 3. Do not waive audit findings to make the gate green.
 
 ### Stage 3 — 6.x → 7.x
 
-Smaller. `strictQuery` is already pinned, callbacks were never used,
-`count`/`update`/`remove` have no call sites, and `ObjectId` is already
-constructed with `new`. Re-run the greps in sections 5, 6 and 9 first in case
-new code has appeared, then bump and run the Stage 0 suite.
+The next planned major upgrade. `strictQuery` is explicit, and the original
+inventory found no Mongoose callback or legacy `count`/`update`/`remove`
+calls. Re-run those searches and the `ObjectId` check before changing versions,
+then rerun the real-database and full test gates. Plan this step before the
+6.x limited-support period ends on 1 February 2027.
 
 ### Stage 4 — 8.x
 
@@ -314,10 +351,10 @@ Out of scope. Revisit once 7.x has been in production for a release cycle.
 
 ## Rollback
 
-Each stage is a single-commit revert plus a redeploy, with one caveat: Stage 2
-changes the driver, and the driver is what talks to the server. If a rollback
-is needed after a deploy that ran index builds, the indexes stay — they are
-server state, not application state, and are harmless to leave in place.
+Revert the migration code, dependency manifest and lockfile together. A
+dependency-only rollback to Mongoose 5 leaves the migrated document-populate
+calls broken. No document-format migration is intended by this version change.
 
-Nothing in this plan changes a document's shape on disk, so no data migration
-is involved and no backup needs restoring to go backwards.
+Database indexes are server state and are not reverted with application code.
+Record any deployment-time index changes and review them separately; do not
+delete indexes automatically as part of an application rollback.

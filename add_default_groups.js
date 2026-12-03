@@ -1,4 +1,5 @@
 const mongoose = require("mongoose");
+mongoose.set('strictQuery', false);
 const Group = require("./models/Group");
 
 function bioinformatics() {
@@ -146,9 +147,7 @@ function ntalbot() {
 }
 
 try {
-  mongoose.connect("mongodb://localhost:27017/komondor", {
-    useNewUrlParser: true,
-  });
+  mongoose.connect("mongodb://localhost:27017/komondor");
 } catch (err) {
   console.error(err);
 }

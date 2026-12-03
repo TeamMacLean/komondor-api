@@ -193,11 +193,9 @@ schema.pre("validate", async function () {
   const safeName = await generateSafeName(this.name, matchingOthers);
   this.safeName = safeName;
   const doc = this;
-  const populatedDoc = await doc
-    .populate({
-      path: "group",
-    })
-    .execPopulate();
+  const populatedDoc = await doc.populate({
+    path: "group",
+  });
   try {
     this.path = join("/", populatedDoc.group.safeName, populatedDoc.safeName);
     return Promise.resolve();
@@ -296,7 +294,6 @@ schema.methods.getRelativePath = function () {
     .populate({
       path: "group",
     })
-    .execPopulate()
     .then((populatedDoc) => {
       return join(populatedDoc.group.safeName, populatedDoc.safeName);
     });

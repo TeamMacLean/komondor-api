@@ -44,6 +44,7 @@
  */
 
 const mongoose = require("mongoose");
+mongoose.set('strictQuery', false);
 require("dotenv").config();
 const { isDeepStrictEqual } = require("util");
 const { resolveMongoUri } = require("../lib/utils/validateEnv");
@@ -489,8 +490,6 @@ async function main() {
 
   try {
     await mongoose.connect(MONGO_URI, {
-      useNewUrlParser: true,
-      useUnifiedTopology: true,
       serverSelectionTimeoutMS: 10000,
     });
   } catch (err) {

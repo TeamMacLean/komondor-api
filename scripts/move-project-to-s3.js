@@ -6,6 +6,7 @@ const path = require("path");
 require("dotenv").config({ path: path.resolve(__dirname, "../.env") });
 
 const mongoose = require("mongoose");
+mongoose.set('strictQuery', false);
 // Disable schema maintenance before compiling any model, as well as at connect.
 mongoose.set("autoIndex", false);
 mongoose.set("autoCreate", false);
@@ -57,8 +58,6 @@ const main = async () => {
       // archive commands load models, so disable their implicit database writes.
       autoIndex: false,
       autoCreate: false,
-      useNewUrlParser: true,
-      useUnifiedTopology: true,
       serverSelectionTimeoutMS: 10_000,
     });
   } catch (error) {

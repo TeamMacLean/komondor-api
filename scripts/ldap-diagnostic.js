@@ -167,11 +167,9 @@ async function compareWithMongo(record) {
         : [rawMemberOf];
 
   const mongoose = require("mongoose");
+  mongoose.set('strictQuery', false);
   const mongoosePort = process.env.MONGODB_PORT || 27017;
-  await mongoose.connect(`mongodb://localhost:${mongoosePort}/komondor`, {
-    useNewUrlParser: true,
-    useUnifiedTopology: true,
-  });
+  await mongoose.connect(`mongodb://localhost:${mongoosePort}/komondor`);
 
   const groups = await mongoose.connection
     .collection("groups")

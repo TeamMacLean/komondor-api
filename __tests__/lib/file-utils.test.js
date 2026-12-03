@@ -757,8 +757,7 @@ describe("file-utils", () => {
               moveToFolderAndSave: fileMove,
             },
           };
-          doc.populate = jest.fn(() => doc);
-          doc.execPopulate = jest.fn(() => Promise.resolve(doc));
+          doc.populate = jest.fn(() => Promise.resolve(doc));
           return doc;
         };
 
