@@ -466,10 +466,27 @@ describe("Runs API Routes", () => {
         expect(response.body.ingest).not.toHaveProperty('payload');
         expect(response.body.ingest).not.toHaveProperty('recovery');
         expect(select).toHaveBeenCalledWith(
-          'runId status attempts maxAttempts lastError createdAt updatedAt'
+          'runId status attempts maxAttempts lastError lastErrors.code createdAt updatedAt'
         );
       }
     );
+
+    test.each([
+      [[{ code: 'UPLOAD_ALREADY_CONSUMED', message: 'private diagnostic' }], 'UPLOAD_ALREADY_CONSUMED'],
+      [[{ code: 'UNKNOWN_PRIVATE_CODE' }], null],
+      [[{ code: 'UNKNOWN_PRIVATE_CODE' }, { code: 'UPLOAD_ALREADY_CONSUMED' }], null],
+      [undefined, null],
+    ])('exposes only a recognised primary ingest error code (%j)', async (lastErrors, errorCode) => {
+      setGroups({ read: [{ _id: runGroupId }], write: [] });
+      mockRunLookup(buildRun({ status: 'error' }));
+      IngestJob.find.mockReturnValue({ select: jest.fn().mockResolvedValue([
+        { runId: singleRunId, status: 'failed', lastErrors },
+      ]) });
+      const response = await request(app).get(`/run?id=${singleRunId}`);
+      expect(response.status).toBe(200);
+      expect(response.body.ingest.errorCode).toBe(errorCode);
+      expect(response.body.ingest).not.toHaveProperty('lastErrors');
+    });
 
     test("does not reconcile an archived run against the deleted HPC tree", async () => {
       const now = new Date();
@@ -2210,6 +2227,7 @@ describe("Runs API Routes", () => {
       expect(response.body.ingest).not.toHaveProperty("payload");
       expect(Object.keys(response.body.ingest).sort()).toEqual([
         "attempts",
+        "errorCode",
         "jobId",
         "lastError",
         "maxAttempts",
@@ -2262,6 +2280,7 @@ describe("Runs API Routes", () => {
         "attempts",
         "createdAt",
         "lastError",
+        "lastErrors.code",
         "maxAttempts",
         "runId",
         "status",

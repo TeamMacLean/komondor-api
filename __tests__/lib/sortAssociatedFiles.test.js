@@ -193,10 +193,10 @@ describe("sortAssociatedFiles", () => {
       expect(readSave).not.toHaveBeenCalled();
     });
 
-    it("marks the run errored when the claim is refused", async () => {
-      await sort("bob").catch(() => {});
+    it("returns a refused claim to the queue without writing an unfenced run error", async () => {
+      await expect(sort("bob")).rejects.toThrow(/does not belong to/);
 
-      expect(Run.findByIdAndUpdate).toHaveBeenLastCalledWith(
+      expect(Run.findByIdAndUpdate).not.toHaveBeenCalledWith(
         parentId,
         expect.objectContaining({
           $set: expect.objectContaining({

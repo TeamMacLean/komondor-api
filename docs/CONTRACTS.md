@@ -209,9 +209,24 @@ And `POST /runs/new` returns its 201 **before doing the work**. The run record
 and a durable ingest job are written first, but file movement, the overseer
 email and MD5 verification all happen later in a background worker, so a 201
 means "the run record exists and the ingest is queued", not "your files
-arrived". Failures after that point can never reach the client; they land in
-`run.status = "error"` with the cause in `statusError`, and in the job's own
-`ingest.status`/`ingest.lastError`. Poll `GET /runs/{id}/status`.
+arrived". Failures after that point cannot reach the original HTTP response;
+they land in the job's `ingest.status`/`ingest.lastError`. The queue also attempts
+to mirror the failure onto `run.status = "error"` and `statusError`, conditional
+on the Run still matching its observed revision/state. A concurrent change or
+unavailable Run can prevent that mirror: the queue status is authoritative.
+Poll `GET /runs/{id}/status`.
+
+`GET /run?id=...` also returns the same nullable `ingest` summary after its
+normal read-access checks. A missing/null summary is not a confirmed ingest
+failure. `pending` and `claimed` include active retries, even when the Run still
+shows an earlier error. Stop ingest polling only on a confirmed terminal state,
+and keep polling independently active checksum verification.
+
+`ingest.errorCode` is `UPLOAD_ALREADY_CONSUMED` only when that is the recorded
+primary cause; otherwise it is null (including older failures). Clients may use
+this code to explain that an additional upload was already used and needs a
+fresh reference or explicit removal before retrying. Do not parse `lastError`
+for control flow. No raw payload, recovery metadata or diagnostic list is exposed.
 
 **A failed ingest now has a retry.** `POST /runs/{id}/reingest` returns a job
 sitting at `failed` to the queue: `attempts` back to 0, no lease, and the run
@@ -240,6 +255,17 @@ removed through reingest. The final merged raw list must still satisfy the
 Run's stored `LibraryType` (all biological reads paired when required, index
 reads present when required, and no contradictory flags), and the worker
 repeats that invariant before moving bytes.
+
+The public run detail does not expose the stored list of undelivered attachment
+descriptors. After a reload, a client cannot infer that list from delivered
+attachments or identify a specific stale attachment from `errorCode` alone.
+`{ additionalFiles: [], replaceAdditionalFiles: true }` deliberately removes
+**all undelivered additional attachments**, retaining delivered ones and raw
+reads. A UI must describe and explicitly confirm that scope; it must not label
+this request as removing only `MD5.txt`. A replacement list must contain every
+undelivered attachment the user wants to retain. If the client cannot establish
+that list, offer the clearly scoped all-undelivered action or operator help,
+not guessed selective removal. No correction or retry happens automatically.
 
 Because `{ sample, name }` is unique on `Run`, two concurrent retries of a lost
 201 can both miss the lookup; the loser of the save race re-reads the winner
