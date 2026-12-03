@@ -299,7 +299,10 @@ router.put("/project/hpc-preservation", isAuthenticated, async (req, res) => {
         // Compare its exact type, distinguishing it from a missing field.
         value === undefined
           ? { $eq: [{ $type: "$preserveOnHpcUntil" }, Object.prototype.hasOwnProperty.call(raw, "preserveOnHpcUntil") ? "undefined" : "missing"] }
-          : { $eq: ["$preserveOnHpcUntil", { $literal: value }] },
+          // Keep the literal first: Mongoose 6 casts a literal on the right
+          // to the Date schema when the left operand names that field.
+          // Equality is symmetric, so this preserves the exact raw BSON fence.
+          : { $eq: [{ $literal: value }, "$preserveOnHpcUntil"] },
       ] } };
     }
     const updated = await Project.findOneAndUpdate(

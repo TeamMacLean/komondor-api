@@ -33,7 +33,6 @@ async function main() {
     throw Error("Specify --run, --job and exact --drop-upload");
   loadDotenv();
   const client = new MongoClient(resolveMongoUri(), {
-    useUnifiedTopology: true,
     serverSelectionTimeoutMS: 5000,
     maxPoolSize: 1,
   });

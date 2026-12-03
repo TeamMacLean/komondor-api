@@ -61,7 +61,7 @@ schema.post("save", async function (doc) {
       throw new Error(`Run not found for Read: ${doc._id}, run ID: ${doc.run}`);
     }
 
-    await doc.populate("file").execPopulate();
+    await doc.populate("file");
     if (!doc.file) {
       throw new Error(`File not found for Read: ${doc._id}`);
     }

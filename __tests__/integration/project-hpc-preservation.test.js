@@ -174,6 +174,36 @@ test.each(["", 0, "2027-01-01", "2027-01-01T23:59:59.999Z", false, NaN, Infinity
   },
 );
 
+test.each([
+  ['legacy date', 'changed legacy date'],
+  [0, false],
+  [[null], [null, 'changed']],
+  [0, new Date(until)],
+])('invalid BSON repair refuses a concurrent change from %p to %p', async (original, concurrent) => {
+  await db().collection('projects').updateOne(
+    { _id: projectId },
+    { $set: { preserveOnHpcUntil: original } }
+  );
+  const findOneAndUpdate = Project.findOneAndUpdate;
+  let intervening;
+  const write = jest.spyOn(Project, 'findOneAndUpdate').mockImplementationOnce(async function (filter, update, options) {
+    await db().collection('projects').updateOne(
+      { _id: projectId },
+      { $set: { preserveOnHpcUntil: concurrent } }
+    );
+    intervening = await storedProject();
+    return findOneAndUpdate.call(this, filter, update, options);
+  });
+  try {
+    expect((await preserve(until, 'invalid')).status).toBe(409);
+    expect(write).toHaveBeenCalledTimes(1);
+    expect(await storedProject()).toEqual(intervening);
+    expect(intervening).not.toHaveProperty('hpcPreservationHistory');
+  } finally {
+    write.mockRestore();
+  }
+});
+
 test("metadata backfill retains an expired date and clearing keeps only the audit reason", async () => {
   const expired = "2020-01-01T00:00:00.000Z";
   await db().collection("projects").updateOne({ _id: projectId }, { $set: { preserveOnHpcUntil: new Date(expired) } });

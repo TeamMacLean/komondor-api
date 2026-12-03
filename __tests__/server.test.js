@@ -22,6 +22,7 @@ jest.mock("../app", () => ({
 }));
 
 jest.mock("mongoose", () => ({
+  set: jest.fn(),
   connect: jest.fn(() => Promise.resolve()),
   connection: {
     close: jest.fn(() => Promise.resolve()),

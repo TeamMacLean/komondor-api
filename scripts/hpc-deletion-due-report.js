@@ -166,6 +166,7 @@ const main = async (args = process.argv.slice(2)) => {
   require("dotenv").config({ path: path.resolve(__dirname, "../.env") });
   // Disable implicit schema/index/collection writes BEFORE compiling models.
   const mongoose = require("mongoose");
+  mongoose.set('strictQuery', false);
   mongoose.set("autoIndex", false);
   mongoose.set("autoCreate", false);
   const years = retentionYears();
@@ -179,8 +180,7 @@ const main = async (args = process.argv.slice(2)) => {
   const { resolveMongoUri } = require("../lib/utils/validateEnv");
   try {
     await mongoose.connect(resolveMongoUri(process.env), {
-      autoIndex: false, autoCreate: false, useNewUrlParser: true,
-      useUnifiedTopology: true, serverSelectionTimeoutMS: 10000,
+      autoIndex: false, autoCreate: false, serverSelectionTimeoutMS: 10000,
     });
     const report = await buildReport({ Project, Sample, Run, db: mongoose.connection.db, ...options, years });
     if (options.out) await fs.writeFile(options.out, report.csv, { encoding: "utf8", flag: "wx", mode: 0o600 });

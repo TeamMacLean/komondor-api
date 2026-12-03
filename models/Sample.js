@@ -122,7 +122,7 @@ schema.pre("validate", function (next) {
         doc.name = doc.safeName;
       }
 
-      return doc.populate({ path: "project" }).execPopulate();
+      return doc.populate({ path: "project" });
     })
     .then((populatedDoc) => {
       // Debug logging
@@ -224,13 +224,7 @@ schema.methods.getRelativePath = function () {
     return Promise.resolve(doc.path.replace(/^\//, ""));
   }
   return doc
-    .populate({
-      path: "group",
-    })
-    .populate({
-      path: "project",
-    })
-    .execPopulate()
+    .populate([{ path: 'group' }, { path: 'project' }])
     .then((populatedDoc) => {
       const { normalized, relativeTo } = require("../lib/physical-file-path");
       if (!relativeTo(populatedDoc.project.path, populatedDoc.path)) throw Error("Sample path is outside its project");

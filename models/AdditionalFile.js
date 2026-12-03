@@ -70,7 +70,7 @@ const movePostSave = async function (doc) {
     throw new Error("No run/sample/project found for additional file");
   }
 
-  return Promise.all([prom, doc.populate("file").execPopulate()])
+  return Promise.all([prom, doc.populate("file")])
     .then((out) => {
       const parent = out[0];
       const additionalFile = out[1];

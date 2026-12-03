@@ -131,7 +131,6 @@ schema.pre("validate", function () {
         .populate({
           path: "sample",
         })
-        .execPopulate()
         .then((populatedDoc) => {
           try {
             this.path = join(populatedDoc.sample.path, populatedDoc.safeName);
@@ -203,16 +202,10 @@ schema.methods.getRelativePath = function () {
     return Promise.resolve(doc.path.replace(/^\//, ""));
   }
   return doc
-    .populate({
-      path: "group",
-    })
-    .populate({
-      path: "sample",
-      populate: {
-        path: "project",
-      },
-    })
-    .execPopulate()
+    .populate([
+      { path: 'group' },
+      { path: 'sample', populate: { path: 'project' } },
+    ])
     .then((populatedDoc) => {
       const { normalized, relativeTo } = require("../lib/physical-file-path");
       if (!relativeTo(populatedDoc.sample.project.path, populatedDoc.path)) throw Error("Run path is outside its project");
