@@ -32,3 +32,8 @@ test("an active retry does not finish based on stale mismatch data", () => {
     ]).state,
   ).toBe("in_progress");
 });
+
+test("legacy ingest errors with zero checksum attempts are not checksum failures", () => {
+ expect(verificationSummary({status:"error",md5VerificationStatus:"failed",md5VerificationAttempts:0},[{MD5:"a"}]).state).toBe("ingest_failed");
+ expect(verificationSummary({status:"error",md5VerificationStatus:"failed",md5VerificationAttempts:1},[{MD5:"a"}]).state).toBe("failed");
+});

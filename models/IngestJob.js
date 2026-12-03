@@ -32,6 +32,12 @@ const schema = new Schema(
     attempts: { type: Number, default: 0 },
     maxAttempts: { type: Number, default: 3 },
     lastError: { type: String },
+    lastErrors: [{ operation: Number, message: String, code: String }],
+    recovery: {
+      id: String, requestedBy: String, requestedAt: Date,
+      suppressNotifications: Boolean, droppedUploadIds: [String],
+      backupPath: String, beforeSha256: String,
+    },
 
     // host:pid:bootId — one *boot* of one process, because a restarted worker
     // can be handed its predecessor's pid. workerHost is diagnostic only.

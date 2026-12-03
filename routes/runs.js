@@ -200,7 +200,7 @@ const requeueFailedIngest = async ({ runId, requestId, payload }) => {
 
   return IngestJob.findOneAndUpdate(
     { idempotencyKey: idempotencyKeyFor(runId), status: "failed" },
-    { $set: set },
+    { $set: set, $unset: { recovery: 1, lastErrors: 1 } },
     { new: true },
   );
 };

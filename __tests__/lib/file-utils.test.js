@@ -1,3 +1,4 @@
+jest.mock("../../lib/attachment-preflight", () => ({ preflightAdditionalFiles: jest.fn().mockResolvedValue(undefined) }));
 const mongoose = require("mongoose");
 const crypto = require("crypto");
 const os = require("os");
@@ -1828,12 +1829,12 @@ describe("file-utils", () => {
 
       const error = await runTwo().catch((thrown) => thrown);
 
-      expect(error.message).toContain("2 of 2");
-      expect(error.message).toContain("ENOSPC");
-      expect(error.message).toContain("EROFS");
+      expect(error.message).toBe(error.ingestFailures[0].message);
+      expect(error.ingestFailures.map(f=>f.message)).toEqual(expect.arrayContaining(["ENOSPC: no space left on device","EROFS: read-only file system"]));
+      expect(error.ingestFailures).toHaveLength(2);
     });
 
-    it("stores the aggregate on the run, not one arbitrary failure", async () => {
+    it("stores the initiating failure on the run and retains secondary diagnostics", async () => {
       moves["a.fq"] = jest
         .fn()
         .mockRejectedValue(new Error("ENOSPC: no space left on device"));
@@ -1841,14 +1842,15 @@ describe("file-utils", () => {
         .fn()
         .mockRejectedValue(new Error("EROFS: read-only file system"));
 
-      await runTwo().catch(() => {});
+      const error = await runTwo().catch(e => e);
+      expect(Run.findByIdAndUpdate.mock.calls.at(-1)[1].$set).not.toHaveProperty("md5VerificationStatus");
 
       expect(Run.findByIdAndUpdate).toHaveBeenLastCalledWith(
         mockObjectId,
         expect.objectContaining({
           $set: expect.objectContaining({
             status: "error",
-            statusError: expect.stringContaining("EROFS"),
+            statusError: error.message,
           }),
         }),
       );

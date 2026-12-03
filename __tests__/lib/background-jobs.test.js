@@ -1,3 +1,4 @@
+jest.mock("../../models/IngestJob", () => ({ findOne: jest.fn().mockResolvedValue(null) }));
 const os = require("os");
 const path = require("path");
 const cron = require("node-cron");
@@ -104,6 +105,16 @@ describe("Background Jobs", () => {
   });
 
   describe("processMd5Verification", () => {
+    test("deferred verification failure remains silent for a completed recovery", async () => {
+      const IngestJob=require("../../models/IngestJob");
+      IngestJob.findOne.mockResolvedValueOnce({runId:"run1",status:"done",recovery:{id:"recovery",requestedBy:"tsldata",suppressNotifications:true}});
+      findRunsNeedingVerification.mockResolvedValue([{_id:"run1",name:"Recovered run"}]);
+      verifyRunMd5.mockResolvedValue({filesVerified:0,mismatches:1,errors:0});
+      await processMd5Verification();
+      expect(verifyRunMd5).toHaveBeenCalledWith("run1");
+      expect(sendMd5VerificationEmail).not.toHaveBeenCalled();
+    });
+
     test("should process pending runs and send emails for errors", async () => {
       findRunsNeedingVerification.mockResolvedValue([
         { _id: "run1", name: "Run 1" },

@@ -1,3 +1,4 @@
+jest.mock("../../lib/attachment-preflight", () => ({ preflightAdditionalFiles: jest.fn().mockResolvedValue(undefined) }));
 /**
  * Tests for lib/ingest-queue.js — the durable replacement for the setImmediate()
  * closure that used to do run ingest in process memory.
@@ -311,6 +312,7 @@ const resolveLibraryType = ({ paired = false, indexed = false } = {}) => {
 
 beforeEach(() => {
   jest.clearAllMocks();
+  require("../../lib/attachment-preflight").preflightAdditionalFiles.mockReset().mockResolvedValue(undefined);
 
   jest.spyOn(console, "log").mockImplementation(() => {});
   jest.spyOn(console, "warn").mockImplementation(() => {});
@@ -457,6 +459,7 @@ describe("requeueRunIngest", () => {
     expect(IngestJob.findOneAndUpdate).toHaveBeenCalledWith(
       { idempotencyKey: idempotencyKeyFor(runId), status: "failed" },
       {
+        $unset: { recovery: 1, lastErrors: 1 },
         $set: {
           status: "pending",
           attempts: 0,
@@ -1016,6 +1019,37 @@ describe("failJob", () => {
 });
 
 describe("runIngestJob", () => {
+  test("pairing setup failure drains all already-started sibling writes", async () => {
+    resolveLibraryType({paired:true});
+    let finishWrite, settled=false;
+    Read.updateOne.mockImplementationOnce(()=>new Promise(resolve=>{finishWrite=resolve;})).mockImplementationOnce(()=>{throw Error("pairing setup failed");});
+    const work=runIngestJob(makeJob({payload:{rawFiles:[{name:"a",paired:true,sibling:"b"},{name:"b",paired:true,sibling:"a"}]}})).catch(e=>{settled=true;return e;});
+    await flush(100);expect(settled).toBe(false);expect(finishWrite).toBeInstanceOf(Function);
+    finishWrite({nModified:1});expect((await work).message).toBe("pairing setup failed");
+    expect(verifyRunMd5).not.toHaveBeenCalled();
+  });
+  test("preflight/setup failure occurs before any raw transfer starts", async () => {
+    require("../../lib/attachment-preflight").preflightAdditionalFiles.mockRejectedValueOnce(Error("consumed attachment"));
+    await expect(runIngestJob(makeRunnableJob())).rejects.toThrow("consumed attachment");
+    expect(sortReadFiles).not.toHaveBeenCalled();
+    AdditionalFile.find.mockImplementationOnce(()=>{throw Error("setup unavailable");});
+    await expect(runIngestJob(makeJob({payload:{rawFiles:[{name:"read"}],additionalFiles:[{name:"notes"}]}}))).rejects.toThrow("setup unavailable");
+    expect(sortReadFiles).not.toHaveBeenCalled();
+  });
+  test("a fast attachment failure drains slow raw work and preserves its diagnosis", async () => {
+    let rejectRaw, settled=false;
+    sortReadFiles.mockImplementation(()=>new Promise((_,reject)=>{rejectRaw=reject;}));
+    sortAdditionalFiles.mockImplementation(()=>{throw Error("initiating attachment failure");});
+    const work=runIngestJob(makeJob({payload:{rawFiles:[{name:"read"}],additionalFiles:[{name:"notes"}]}})).catch(e=>{settled=true;return e;});
+    await flush();expect(settled).toBe(false);
+    rejectRaw(Error("secondary raw failure"));
+    const error=await work;
+    expect(error.message).toBe("initiating attachment failure");
+    expect(error.ingestFailures.map(e=>e.message)).toEqual(["initiating attachment failure","secondary raw failure"]);
+    expect(Run.findByIdAndUpdate).toHaveBeenLastCalledWith(runId,{$set:{status:"error",statusError:"initiating attachment failure"}});
+    expect(verifyRunMd5).not.toHaveBeenCalled();
+  });
+
   test("fails closed before file work when the project has left HPC", async () => {
     Project.findById.mockReturnValue({
       select: jest.fn().mockResolvedValue({
@@ -2026,6 +2060,24 @@ describe("startIngestWorker", () => {
         ...overrides,
       },
     ]);
+
+  test("keeps the claim alive while draining raw work after an attachment failure", async () => {
+    const queued = queueOneJob({payload:{rawFiles:[{name:"read"}],additionalFiles:[{name:"notes"}]}});
+    IngestJob.findById.mockImplementation(async()=>queued[0]);
+    let finishRaw;
+    sortReadFiles.mockImplementation(()=>new Promise(resolve=>{finishRaw=resolve;}));
+    sortAdditionalFiles.mockRejectedValue(Error("attachment failed"));
+    const worker=startIngestWorker({intervalMs:10,leaseMs:100});
+    jest.advanceTimersByTime(10);await flush();
+    const before=IngestJob.updateOne.mock.calls.length;
+    for(let i=0;i<20;i++){jest.advanceTimersByTime(10);await flush();}
+    expect(IngestJob.findOneAndUpdate).toHaveBeenCalledTimes(1);
+    const writes=IngestJob.updateOne.mock.calls.slice(before);
+    expect(writes.some(([,u])=>u.$set?.leaseExpiresAt>Date.now())).toBe(true);
+    expect(IngestJob.updateOne.mock.calls.some(([,u])=>["pending","failed","done"].includes(u.$set?.status))).toBe(false);
+    const stopped=worker.stop();finishRaw([]);await stopped;
+    expect(IngestJob.updateOne.mock.calls.some(([,u])=>u.$set?.lastError==="attachment failed")).toBe(true);
+  });
 
   test("recovers orphaned jobs before it claims anything", async () => {
     queueOneJob();

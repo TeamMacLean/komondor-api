@@ -367,7 +367,7 @@ describe("MD5 Verification", () => {
         expect.objectContaining({
           $set: expect.objectContaining({
             status: "error",
-            md5VerificationStatus: "failed",
+            statusError: expect.stringContaining("File ingest did not finish"),
           }),
         }),
       );

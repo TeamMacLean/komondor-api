@@ -10,6 +10,7 @@ const fsSync = require("fs");
 // that five values are passed along and prove nothing about what they do: a
 // reviewer deleted `username` from both forwarded calls and the whole suite
 // stayed green, because this seam had no test at all.
+jest.mock("../../lib/attachment-preflight", () => ({ preflightAdditionalFiles: jest.fn().mockResolvedValue(undefined) }));
 jest.mock("../../models/File");
 jest.mock("../../models/AdditionalFile");
 jest.mock("../../models/Read");
